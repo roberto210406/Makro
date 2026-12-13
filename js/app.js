@@ -94,93 +94,33 @@ function showToast(msg) {
 }
 
 const THEMES = [
-  { id: 'graphite-teal', name: 'Graphit & Türkis', bg: '#0d0f12', accent: '#22d3ee' },
-  { id: 'oled-teal', name: 'OLED & Türkis', bg: '#000000', accent: '#2dd4bf' },
-  { id: 'oled-emerald', name: 'OLED & Smaragd', bg: '#000000', accent: '#34d399' },
-  { id: 'red-blue', name: 'Rot & Blau', bg: '#000000', accent: '#f43f5e' },
-  { id: 'midnight-blue', name: 'Mitternacht Blau', bg: '#050811', accent: '#3b82f6' },
-  { id: 'amber-gold', name: 'Amber Gold', bg: '#000000', accent: '#f59e0b' },
+  // 8 Dark Mode Presets
+  { id: 'graphite-teal', name: 'Graphit & Türkis', mode: 'dark', bg: '#0d0f12', accent: '#22d3ee' },
+  { id: 'oled-teal', name: 'OLED & Türkis', mode: 'dark', bg: '#000000', accent: '#2dd4bf' },
+  { id: 'oled-emerald', name: 'OLED & Smaragd', mode: 'dark', bg: '#000000', accent: '#34d399' },
+  { id: 'midnight-blue', name: 'Mitternacht Blau', mode: 'dark', bg: '#050811', accent: '#3b82f6' },
+  { id: 'red-blue', name: 'Karmin & Eis', mode: 'dark', bg: '#000000', accent: '#f43f5e' },
+  { id: 'amber-gold', name: 'Obsidian Gold', mode: 'dark', bg: '#080705', accent: '#f59e0b' },
+  { id: 'night-violet', name: 'Nacht Violett', mode: 'dark', bg: '#090612', accent: '#a78bfa' },
+  { id: 'forest-dark', name: 'Waldgrün', mode: 'dark', bg: '#060d09', accent: '#4ade80' },
+  // 4 Light Mode Presets
+  { id: 'light-teal', name: 'Alabaster Türkis', mode: 'light', bg: '#f4f7f9', accent: '#0d9488' },
+  { id: 'light-blue', name: 'iOS Klassik Blau', mode: 'light', bg: '#f2f2f7', accent: '#007aff' },
+  { id: 'light-sand', name: 'Warmes Papier', mode: 'light', bg: '#f7f3ec', accent: '#d97706' },
+  { id: 'light-sage', name: 'Salbei Hell', mode: 'light', bg: '#f2f7f4', accent: '#059669' },
 ];
 
-function parseHex(hex, fallback = [34, 211, 238]) {
-  const clean = String(hex || '').replace('#', '');
-  if (clean.length !== 6) return fallback;
-  return [
-    parseInt(clean.slice(0, 2), 16),
-    parseInt(clean.slice(2, 4), 16),
-    parseInt(clean.slice(4, 6), 16),
-  ];
-}
-
-function toHex(r, g, b) {
-  const c = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
-  return `#${c(r)}${c(g)}${c(b)}`;
-}
-
-// Schwächt die Sättigung einer Farbe sanft ab (intensity: 20..100)
-function softenHex(hex, intensity = 100) {
-  const [r, g, b] = parseHex(hex);
-  const t = Math.max(0.2, Math.min(1, Number(intensity) / 100));
-  const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-  return toHex(gray + (r - gray) * t, gray + (g - gray) * t, gray + (b - gray) * t);
-}
-
-// Mischt zwei Farben (w = Anteil von hex1) für harmonische Nebenschrift & Rahmen
-function mixHex(hex1, hex2, w = 0.65) {
-  const [r1, g1, b1] = parseHex(hex1, [245, 245, 247]);
-  const [r2, g2, b2] = parseHex(hex2, [22, 25, 31]);
-  return toHex(r1 * w + r2 * (1 - w), g1 * w + g2 * (1 - w), b1 * w + b2 * (1 - w));
-}
-
-function hexToRgba(hex, alpha) {
-  const [r, g, b] = parseHex(hex);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function getContrastText(hex) {
-  const [r, g, b] = parseHex(hex, [52, 211, 153]);
-  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return lum > 0.58 ? '#000000' : '#ffffff';
-}
-
-function applyTheme(themeId, customColors) {
+function applyTheme(themeId) {
   const root = document.documentElement;
   ['--bg', '--surface', '--surface-2', '--border', '--accent', '--accent-text', '--accent-dim', '--text', '--text-muted'].forEach((v) =>
     root.style.removeProperty(v)
   );
-
-  if (themeId === 'custom' && customColors) {
-    const intensity = customColors.intensity ?? 100;
-    const bg = softenHex(customColors.bg || '#0d0f12', intensity);
-    const surface = softenHex(customColors.surface || '#16191f', intensity);
-    const accent = softenHex(customColors.accent || '#22d3ee', intensity);
-    const text = customColors.text || '#f5f5f7';
-    const textMuted = mixHex(text, surface, 0.62);
-    const border = mixHex(text, surface, 0.16);
-    const surface2 = mixHex(text, surface, 0.08);
-
-    root.removeAttribute('data-theme');
-    root.style.setProperty('--bg', bg);
-    root.style.setProperty('--surface', surface);
-    root.style.setProperty('--surface-2', surface2);
-    root.style.setProperty('--border', border);
-    root.style.setProperty('--accent', accent);
-    root.style.setProperty('--accent-text', getContrastText(accent));
-    root.style.setProperty('--accent-dim', hexToRgba(accent, 0.16));
-    root.style.setProperty('--text', text);
-    root.style.setProperty('--text-muted', textMuted);
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', bg);
-    return;
-  }
-
   const t = THEMES.find((x) => x.id === themeId) || THEMES[2];
   if (t.id === 'oled-emerald') {
     root.removeAttribute('data-theme');
   } else {
     root.dataset.theme = t.id;
   }
-  root.style.setProperty('--accent-text', getContrastText(t.accent));
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', t.bg);
 }
@@ -1653,7 +1593,7 @@ function renderMore() {
       <button class="menu-row" id="menu-design">
         <div>
           <div class="menu-row-title">Design & Farben</div>
-          <div class="menu-row-sub">${esc(activeThemeName)} · Presets & eigene Farben</div>
+          <div class="menu-row-sub">${esc((THEMES.find((t) => t.id === state.theme) || THEMES[2]).name)} · 12 Themes</div>
         </div>
         <span class="menu-chevron">›</span>
       </button>
@@ -1969,7 +1909,8 @@ function openGoalsSheet() {
 }
 
 function openDesignSheet() {
-  const cc = { bg: '#0d0f12', surface: '#16191f', accent: '#22d3ee', text: '#f5f5f7', intensity: 100, ...state.customColors };
+  const darkThemes = THEMES.filter((t) => t.mode === 'dark');
+  const lightThemes = THEMES.filter((t) => t.mode === 'light');
   modalRoot.innerHTML = `
     <div class="modal-backdrop" id="backdrop">
       <div class="sheet">
@@ -1978,43 +1919,31 @@ function openDesignSheet() {
           <button class="icon-btn" id="close-modal">✕</button>
         </div>
         <div class="sheet-body">
-          <div class="card-title">Presets</div>
+          <div class="card-title">Dark Mode (8)</div>
           <div class="theme-grid" style="margin-bottom:16px;">
-            ${THEMES.map(
-              (t) => `
+            ${darkThemes
+              .map(
+                (t) => `
               <button class="theme-card ${state.theme === t.id ? 'active' : ''}" data-theme-pick="${t.id}">
                 <span class="theme-dot" style="background:${t.accent}; box-shadow: 0 0 0 2px ${t.bg};"></span>
                 <span>${esc(t.name)}</span>
               </button>`
-            ).join('')}
+              )
+              .join('')}
           </div>
 
-          <div class="divider"></div>
-          <div class="card-title">Eigenes Farbschema</div>
-          <div class="color-row">
-            <span>Hintergrund</span>
-            <input class="color-input" type="color" id="cc-bg" value="${esc(cc.bg)}" />
+          <div class="card-title">Light Mode (4)</div>
+          <div class="theme-grid">
+            ${lightThemes
+              .map(
+                (t) => `
+              <button class="theme-card ${state.theme === t.id ? 'active' : ''}" data-theme-pick="${t.id}">
+                <span class="theme-dot" style="background:${t.accent}; box-shadow: 0 0 0 2px ${t.bg};"></span>
+                <span>${esc(t.name)}</span>
+              </button>`
+              )
+              .join('')}
           </div>
-          <div class="color-row">
-            <span>Karten / Flächen</span>
-            <input class="color-input" type="color" id="cc-surface" value="${esc(cc.surface)}" />
-          </div>
-          <div class="color-row">
-            <span>Akzentfarbe (Buttons & Balken)</span>
-            <input class="color-input" type="color" id="cc-accent" value="${esc(cc.accent)}" />
-          </div>
-          <div class="color-row">
-            <span>Schriftfarbe (Nebenschrift passt sich an)</span>
-            <input class="color-input" type="color" id="cc-text" value="${esc(cc.text)}" />
-          </div>
-          <div class="color-row" style="flex-direction:column; align-items:stretch; gap:6px;">
-            <div style="display:flex; justify-content:space-between;">
-              <span>Farb-Intensität (Abschwächen)</span>
-              <strong id="cc-int-val">${cc.intensity} %</strong>
-            </div>
-            <input type="range" id="cc-intensity" min="20" max="100" step="5" value="${cc.intensity}" />
-          </div>
-          <button class="btn btn-primary" id="save-custom-theme" style="margin-top:10px;">Eigenes Design anwenden</button>
         </div>
       </div>
     </div>
@@ -2025,36 +1954,12 @@ function openDesignSheet() {
   modalRoot.querySelectorAll('[data-theme-pick]').forEach((btn) => {
     btn.onclick = async () => {
       state.theme = btn.dataset.themePick;
-      applyTheme(state.theme, state.customColors);
+      applyTheme(state.theme);
       await saveTheme(state.theme);
-      showToast('Farbschema geändert');
+      showToast('Design geändert');
       openDesignSheet();
     };
   });
-
-  const previewCustom = () => {
-    cc.bg = document.getElementById('cc-bg').value;
-    cc.surface = document.getElementById('cc-surface').value;
-    cc.accent = document.getElementById('cc-accent').value;
-    cc.text = document.getElementById('cc-text').value;
-    cc.intensity = Number(document.getElementById('cc-intensity').value);
-    document.getElementById('cc-int-val').textContent = `${cc.intensity} %`;
-    applyTheme('custom', cc);
-  };
-  ['cc-bg', 'cc-surface', 'cc-accent', 'cc-text', 'cc-intensity'].forEach((id) => {
-    document.getElementById(id).oninput = previewCustom;
-  });
-
-  document.getElementById('save-custom-theme').onclick = async () => {
-    previewCustom();
-    state.theme = 'custom';
-    state.customColors = { ...cc };
-    await saveCustomColors(state.customColors);
-    await saveTheme('custom');
-    closeModal();
-    showToast('Eigenes Design gespeichert');
-    render();
-  };
 }
 
 function openAiKeySheet() {
