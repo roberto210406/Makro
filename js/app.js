@@ -488,10 +488,15 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
   let lastOffQuery = '';
   let aiPrompt = initialAiPrompt || '';
   let aiImageBase64 = null;
+  let aiImagePreviewUrl = '';
   let aiImageName = '';
   let aiItems = [];
   let aiLoading = false;
   let aiError = '';
+  let aiReqCounter = 0;
+  let aiJobLabel = '';
+  let aiLastSig = '';
+  let aiLastTime = '';
 
   function renderSheet() {
     if (state.activeStopScanner) {
@@ -694,6 +699,17 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
       });
     } else if (mode === 'ai') {
       const hasKey = Boolean(state.geminiKey);
+      const getInputSig = () => `${aiPrompt.trim()}|${aiImageName}|${aiImageBase64 ? aiImageBase64.length : 0}`;
+      const isStale = aiItems.length > 0 && aiLastSig && getInputSig() !== aiLastSig;
+      const getModeBadgeText = () => {
+        const hasText = aiPrompt.trim().length > 0;
+        const hasImg = Boolean(aiImageBase64);
+        if (hasText && hasImg) return '📝 + 📷 Foto & Text kombiniert';
+        if (hasImg) return '📷 Nur Foto (optional Text für Details ergänzen)';
+        if (hasText) return '📝 Nur Text (optional Foto für Mengen ergänzen)';
+        return '📝 Text, 📷 Foto oder beides zusammen';
+      };
+
       const aiTotal = aiItems.reduce(
         (acc, it) => ({
           kcal: acc.kcal + it.kcal,
@@ -713,51 +729,90 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
                </div>`
             : ''
         }
+        <div class="ai-mode-badge" id="ai-mode-badge">${getModeBadgeText()}</div>
+
+        ${
+          aiImagePreviewUrl
+            ? `<div class="ai-thumb-box">
+                 <img class="ai-thumb-img" src="${aiImagePreviewUrl}" alt="Foto-Vorschau" />
+                 <div class="log-info">
+                   <div class="log-name">Foto angehängt</div>
+                   <div class="log-meta">${esc(aiImageName)} · Mengen werden im Bild erkannt</div>
+                 </div>
+                 <button class="icon-btn" id="ai-clear-photo" aria-label="Foto entfernen">✕</button>
+               </div>`
+            : ''
+        }
+
         <div class="field">
-          <label>Beschreibe dein Essen oder lade ein Foto (Teller / Kassenbon)</label>
-          <textarea class="input" id="ai-prompt-input" rows="3" placeholder="z. B. 2 Brötchen mit Gouda, 1 Apfel und ein Cappuccino">${esc(aiPrompt)}</textarea>
+          <label>Text-Beschreibung (z. B. Zutaten erklären, Foto zeigt die Mengen)</label>
+          <textarea class="input" id="ai-prompt-input" rows="3" placeholder="z. B. Vollkornnudeln mit selbstgemachter Tomatensoße und Parmesan (siehe Foto für Menge)">${esc(aiPrompt)}</textarea>
         </div>
-        <div class="grid-2" style="margin-bottom:10px;">
-          <button class="btn btn-secondary" type="button" id="ai-photo-btn">📷 ${aiImageName ? 'Foto ändern' : 'Foto / Bon'}</button>
+        <div class="grid-2" style="margin-bottom:6px;">
+          <button class="btn btn-secondary" type="button" id="ai-photo-btn">📷 ${aiImageName ? 'Foto ändern' : '+ Foto / Bon'}</button>
           <button class="btn btn-primary" id="ai-run-btn" ${aiLoading ? 'disabled' : ''}>
-            ${aiLoading ? 'KI rechnet...' : 'Mit KI berechnen'}
+            ${aiLoading ? 'Rechnet...' : 'Mit KI berechnen'}
           </button>
         </div>
         <input type="file" id="ai-photo-input" accept="image/*" style="display:none;" />
-        ${aiImageName ? `<div class="log-meta" style="margin-bottom:8px;">Foto bereit: ${esc(aiImageName)} <button class="icon-btn" id="ai-clear-photo" style="width:24px;height:24px;font-size:12px;margin-left:6px;">✕</button></div>` : ''}
+
+        ${
+          aiLoading
+            ? `<div class="ai-status-bar loading">
+                 <span class="ai-spinner"></span>
+                 <div><strong>KI analysiert gerade:</strong><br/><span class="log-meta">${esc(aiJobLabel)}</span></div>
+               </div>`
+            : ''
+        }
+        ${
+          !aiLoading && isStale
+            ? `<div class="ai-status-bar stale" id="ai-stale-bar">
+                 <span>⚠️ Eingabe geändert – Ergebnis unten ist veraltet. Tippe auf <strong>Mit KI berechnen</strong>.</span>
+               </div>`
+            : ''
+        }
+        ${
+          !aiLoading && !isStale && aiItems.length > 0 && aiLastTime
+            ? `<div class="ai-status-bar" id="ai-fresh-bar">
+                 <span>✓ Aktuelles Ergebnis (${aiLastTime})</span>
+               </div>`
+            : ''
+        }
         ${aiError ? `<div class="kcal-sub" style="color:var(--danger); margin-top:10px;">${esc(aiError)}</div>` : ''}
         ${
           aiItems.length > 0
             ? `
-              <div class="live-preview" style="margin-top:14px;">
-                <div><strong>${Math.round(aiTotal.kcal)}</strong><span>kcal</span></div>
-                <div><strong>${Math.round(aiTotal.protein)}g</strong><span>Protein</span></div>
-                <div><strong>${Math.round(aiTotal.carbs)}g</strong><span>KH</span></div>
-                <div><strong>${Math.round(aiTotal.fat)}g</strong><span>Fett</span></div>
-              </div>
-              <div class="result-list" style="margin-bottom:12px;">
-                ${aiItems
-                  .map(
-                    (it, idx) => `
-                  <div class="result-item" style="flex-direction:column; align-items:stretch;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                      <div class="log-info">
-                        <div class="log-name">${esc(it.name)}</div>
-                        <div class="log-meta">${esc(it.amountLabel)} · P ${it.protein}g · KH ${it.carbs}g · F ${it.fat}g</div>
+              <div class="ai-results-wrap ${isStale || aiLoading ? 'stale' : ''}" id="ai-results-wrap">
+                <div class="live-preview" style="margin-top:12px;">
+                  <div><strong>${Math.round(aiTotal.kcal)}</strong><span>kcal</span></div>
+                  <div><strong>${Math.round(aiTotal.protein)}g</strong><span>Protein</span></div>
+                  <div><strong>${Math.round(aiTotal.carbs)}g</strong><span>KH</span></div>
+                  <div><strong>${Math.round(aiTotal.fat)}g</strong><span>Fett</span></div>
+                </div>
+                <div class="result-list" style="margin-bottom:12px;">
+                  ${aiItems
+                    .map(
+                      (it, idx) => `
+                    <div class="result-item" style="flex-direction:column; align-items:stretch;">
+                      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                        <div class="log-info">
+                          <div class="log-name">${esc(it.name)}</div>
+                          <div class="log-meta">${esc(it.amountLabel)} · P ${it.protein}g · KH ${it.carbs}g · F ${it.fat}g</div>
+                        </div>
+                        <button class="icon-btn" data-rm-ai="${idx}" aria-label="Entfernen">✕</button>
                       </div>
-                      <button class="icon-btn" data-rm-ai="${idx}" aria-label="Entfernen">✕</button>
-                    </div>
-                    <div class="ai-edit-row">
-                      <label class="log-meta" style="margin:0;">g:</label>
-                      <input class="ai-mini-input" type="number" data-ai-grams="${idx}" value="${it.grams}" />
-                      <label class="log-meta" style="margin:0 0 0 6px;">kcal:</label>
-                      <input class="ai-mini-input" type="number" data-ai-kcal="${idx}" value="${it.kcal}" />
-                    </div>
-                  </div>`
-                  )
-                  .join('')}
+                      <div class="ai-edit-row">
+                        <label class="log-meta" style="margin:0;">g:</label>
+                        <input class="ai-mini-input" type="number" data-ai-grams="${idx}" value="${it.grams}" />
+                        <label class="log-meta" style="margin:0 0 0 6px;">kcal:</label>
+                        <input class="ai-mini-input" type="number" data-ai-kcal="${idx}" value="${it.kcal}" />
+                      </div>
+                    </div>`
+                    )
+                    .join('')}
+                </div>
+                <button class="btn btn-primary" id="ai-log-all-btn">Alle (${aiItems.length}) eintragen</button>
               </div>
-              <button class="btn btn-primary" id="ai-log-all-btn">Alle (${aiItems.length}) eintragen</button>
             `
             : ''
         }
@@ -766,6 +821,12 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
       const ta = document.getElementById('ai-prompt-input');
       ta.oninput = (e) => {
         aiPrompt = e.target.value;
+        const badge = document.getElementById('ai-mode-badge');
+        if (badge) badge.textContent = getModeBadgeText();
+        const wrap = document.getElementById('ai-results-wrap');
+        if (wrap && aiItems.length > 0) {
+          wrap.classList.toggle('stale', getInputSig() !== aiLastSig);
+        }
       };
 
       const photoInput = document.getElementById('ai-photo-input');
@@ -775,6 +836,7 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
         if (!file) return;
         try {
           aiImageBase64 = await compressImageToBase64(file);
+          aiImagePreviewUrl = `data:image/jpeg;base64,${aiImageBase64}`;
           aiImageName = file.name || 'Foto';
           renderSheet();
         } catch (err) {
@@ -785,6 +847,7 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
       if (clrPhoto) {
         clrPhoto.onclick = () => {
           aiImageBase64 = null;
+          aiImagePreviewUrl = '';
           aiImageName = '';
           renderSheet();
         };
@@ -795,18 +858,32 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
           showToast('Bitte beschreibe dein Essen oder wähle ein Foto');
           return;
         }
+        const myReqId = ++aiReqCounter;
+        const snapSig = getInputSig();
+        const shortText = aiPrompt.trim().slice(0, 40) + (aiPrompt.trim().length > 40 ? '…' : '');
+        aiJobLabel = aiImageBase64 && shortText
+          ? `Foto + „${shortText}“`
+          : aiImageBase64
+          ? `Foto (${aiImageName})`
+          : `„${shortText}“`;
         aiLoading = true;
         aiError = '';
         renderSheet();
         try {
-          aiItems = await estimateMealWithAI(aiPrompt, state.geminiKey, {
+          const result = await estimateMealWithAI(aiPrompt, state.geminiKey, {
             imageBase64: aiImageBase64,
             fallbackCfg: state.fallbackAi,
           });
+          if (myReqId !== aiReqCounter) return; // Überholte Anfrage ignorieren
+          aiItems = result;
+          aiLastSig = snapSig;
+          aiLastTime = formatTime(Date.now());
           if (aiItems.length === 0) aiError = 'Keine Lebensmittel erkannt. Formuliere es etwas genauer.';
         } catch (err) {
+          if (myReqId !== aiReqCounter) return;
           aiError = err.message || 'Fehler bei der KI-Schätzung.';
         }
+        if (myReqId !== aiReqCounter) return;
         aiLoading = false;
         renderSheet();
       };
