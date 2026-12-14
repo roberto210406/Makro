@@ -147,9 +147,13 @@ function calculatePlan(p) {
     carbs = Math.round((kcal * 0.2) / 4);
     fat = Math.round((kcal * 0.5) / 9);
   } else {
-    // Sportlich / High-Protein: ~2 g Protein/kg, 0.8 g Fett/kg, Rest KH
-    protein = Math.round(weight * 2.0);
-    fat = Math.round(weight * 0.8);
+    // ISSN-Goldstandard (Sportlich / High-Protein):
+    // Protein: 2.1 g/kg im Defizit (Muskelschutz), sonst 2.0 g/kg
+    // Fett: 25 % der Gesamtkalorien (mind. 0.8 g/kg für optimalen Hormonhaushalt)
+    // Kohlenhydrate: Rest der Kalorien für Training & Regeneration
+    const pFactor = p.goalMode === 'lose' ? 2.1 : 2.0;
+    protein = Math.round(weight * pFactor);
+    fat = Math.max(Math.round(weight * 0.8), Math.round((kcal * 0.25) / 9));
     carbs = Math.max(30, Math.round((kcal - protein * 4 - fat * 9) / 4));
   }
 
@@ -273,7 +277,8 @@ function renderToday() {
   );
 
   const g = state.goals;
-  const effectiveKcal = g.kcal + state.activityKcal;
+  const activityEnabled = state.activitySync?.mode !== 'off';
+  const effectiveKcal = g.kcal + (activityEnabled ? state.activityKcal : 0);
   const kcalPct = Math.min(100, Math.round((totals.kcal / Math.max(1, effectiveKcal)) * 100));
   const remKcal = effectiveKcal - Math.round(totals.kcal);
   const pPct = Math.min(100, Math.round((totals.protein / Math.max(1, g.protein)) * 100));
@@ -323,14 +328,18 @@ function renderToday() {
         <div class="progress-fill ${totals.kcal > effectiveKcal ? 'over' : ''}" style="width:${kcalPct}%"></div>
       </div>
 
-      <button class="activity-chip" id="edit-activity-chip">
-        <span>🔥</span>
-        ${
-          state.activityKcal > 0
-            ? `<span>Aktivität: <strong>+${state.activityKcal} kcal</strong>${state.activitySync.mode === 'cloud' ? ' · ↻' : ''}</span>`
-            : `<span>${state.activitySync.mode === 'cloud' ? 'Cloud-Aktivität abrufen ↻' : 'Aktivität eintragen'}</span>`
-        }
-      </button>
+      ${
+        activityEnabled
+          ? `<button class="activity-chip" id="edit-activity-chip">
+               <span>🔥</span>
+               ${
+                 state.activityKcal > 0
+                   ? `<span>Aktivität: <strong>+${state.activityKcal} kcal</strong>${state.activitySync.mode === 'cloud' ? ' · ↻' : ''}</span>`
+                   : `<span>${state.activitySync.mode === 'cloud' ? 'Cloud-Aktivität abrufen ↻' : 'Aktivität eintragen'}</span>`
+               }
+             </button>`
+          : ''
+      }
 
       <div class="macros-grid">
         <div class="macro-box">
@@ -367,7 +376,8 @@ function renderToday() {
     state.date = toDateStr();
     render();
   };
-  document.getElementById('edit-activity-chip').onclick = openActivityModal;
+  const actChip = document.getElementById('edit-activity-chip');
+  if (actChip) actChip.onclick = openActivityModal;
 
   mainEl.querySelectorAll('.log-item').forEach((el) => {
     el.onclick = () => {
@@ -1686,7 +1696,13 @@ function renderMore() {
       <button class="menu-row" id="menu-health">
         <div>
           <div class="menu-row-title">Aktivität & Watch Sync</div>
-          <div class="menu-row-sub">${state.activitySync.mode === 'cloud' ? 'Cloud-Sync (Google Sheets)' : 'Manuell (🔥-Button)'}</div>
+          <div class="menu-row-sub">${
+            state.activitySync.mode === 'off'
+              ? 'Aus (🔥-Symbol ausgeblendet)'
+              : state.activitySync.mode === 'cloud'
+              ? 'Cloud-Sync (Google Sheets)'
+              : 'Manuell (🔥-Button)'
+          }</div>
         </div>
         <span class="menu-chevron">›</span>
       </button>
@@ -2214,12 +2230,16 @@ function openHealthSyncSheet() {
           <div class="sheet-body">
             <div class="card-title">Eingabe-Modus</div>
             <div class="pill-row">
-              <button class="pill ${cfg.mode === 'manual' ? 'active' : ''}" data-sync-mode="manual">Manuell (🔥-Button)</button>
-              <button class="pill ${cfg.mode === 'cloud' ? 'active' : ''}" data-sync-mode="cloud">Cloud-Sync (Google Sheets)</button>
+              <button class="pill ${cfg.mode === 'off' ? 'active' : ''}" data-sync-mode="off">Aus</button>
+              <button class="pill ${cfg.mode === 'manual' ? 'active' : ''}" data-sync-mode="manual">Manuell (🔥)</button>
+              <button class="pill ${cfg.mode === 'cloud' ? 'active' : ''}" data-sync-mode="cloud">Cloud-Sync</button>
             </div>
 
             ${
-              cfg.mode === 'manual'
+              cfg.mode === 'off'
+                ? `<p class="kcal-sub" style="margin:8px 0 16px;">Das <strong>🔥-Symbol</strong> auf der Startseite wird komplett ausgeblendet – du trackst einfach entspannt gegen dein festes Tagesziel.</p>
+                   <button class="btn btn-primary" id="save-sync-cfg">Speichern</button>`
+                : cfg.mode === 'manual'
                 ? `<p class="kcal-sub" style="margin:8px 0 16px;">Tippe auf der Heute-Seite einfach auf den <strong>🔥-Chip</strong>, um deine Sport- oder Uhr-Kalorien einzutragen.</p>
                    <button class="btn btn-primary" id="save-sync-cfg">Speichern</button>`
                 : `
