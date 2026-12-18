@@ -33,6 +33,12 @@ export function getUnitHint(food, unit) {
   return '';
 }
 
+export function getUnitButtonLabel(food, unit) {
+  if (unit === 'g' || unit === 'ml') return unit;
+  const g = Math.round(getUnitGrams(food, unit));
+  return `${unit} · ${g}g`;
+}
+
 export function getQuickAmounts(unit) {
   if (unit === 'g' || unit === 'ml') {
     return [10, 25, 50, 100, 150, 200, 250];

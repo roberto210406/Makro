@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makro-pwa-v16';
+const CACHE_NAME = 'makro-pwa-v18';
 const ASSETS = [
   './',
   './index.html',

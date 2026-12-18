@@ -1,71 +1,60 @@
-// Kostenlose KI-Schätzung: Google Gemini (Text + Foto/Kassenbon) + optionaler Groq/OpenRouter Fallback
+// Schnelle KI-Schätzung: Google Gemini, OpenAI (ChatGPT) & Anthropic (Claude) mit AbortController & Timeout
 import { getCache, setCache } from './db.js';
 
-let cachedModel = 'gemini-flash-latest';
+export const AI_MODELS = {
+  gemini: [
+    { id: 'gemini-flash-latest', name: 'Gemini Flash (Free / Schnell – empfohlen)' },
+    { id: 'gemini-flash-lite-latest', name: 'Gemini Flash-Lite (Ultra-Schnell)' },
+    { id: 'gemini-pro-latest', name: 'Gemini Pro (Paid / Höchste Genauigkeit)' },
+  ],
+  openai: [
+    { id: 'gpt-4o-mini', name: 'GPT-4o mini (Schnell & günstig)' },
+    { id: 'gpt-4o', name: 'GPT-4o (Paid / Höchste Genauigkeit)' },
+  ],
+  claude: [
+    { id: 'claude-3-5-haiku-latest', name: 'Claude 3.5 Haiku (Schnell & günstig)' },
+    { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet (Paid / Höchste Genauigkeit)' },
+  ],
+};
 
-async function findAvailableModel(apiKey) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-  );
-  if (!res.ok) return null;
-  const data = await res.json();
-  const models = (data.models || []).filter(
-    (m) =>
-      Array.isArray(m.supportedGenerationMethods) &&
-      m.supportedGenerationMethods.includes('generateContent') &&
-      m.name &&
-      m.name.includes('gemini')
-  );
-  const preferred =
-    models.find((m) => m.name.includes('flash') && !m.name.includes('lite')) ||
-    models.find((m) => m.name.includes('flash')) ||
-    models[0];
-  return preferred ? preferred.name.replace(/^models\//, '') : null;
+function fetchWithTimeout(url, options, externalSignal, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Zeitüberschreitung (30 Sek.) – bitte erneut versuchen.')), timeoutMs);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(new Error('Abgebrochen'));
+    } else {
+      externalSignal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        controller.abort(new Error('Abgebrochen'));
+      }, { once: true });
+    }
+  }
+  return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
-async function callGemini(model, parts, apiKey) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  return fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-      },
-    }),
-  });
-}
+function buildPrompt(description, hasImage) {
+  return hasImage
+    ? `Du bist ein präziser Ernährungs-Assistent für Deutschland.
+Analysiere dieses Foto (Teller mit Essen ODER Supermarkt-Kassenbon).
+${description ? `Zusatzhinweis des Nutzers: "${description}"` : ''}
+Zerlege alle erkennbaren Lebensmittel in einzelne Positionen mit realistischen Grammzahlen und Nährwerten (kcal, Protein, Kohlenhydrate, Fett).
 
-async function callFallbackProvider(prompt, fallbackCfg) {
-  if (!fallbackCfg || !fallbackCfg.apiKey || fallbackCfg.provider === 'none') return null;
-  const isGroq = fallbackCfg.provider === 'groq';
-  const url = isGroq
-    ? 'https://api.groq.com/openai/v1/chat/completions'
-    : 'https://openrouter.ai/api/v1/chat/completions';
-  const model = isGroq ? 'llama-3.3-70b-versatile' : 'google/gemini-2.0-flash-exp:free';
+Antworte ausschließlich als gültiges JSON:
+{"items":[{"name":"Gemüseschnitzel","amountLabel":"1 Stk (150 g)","grams":150,"kcal":310,"protein":11.0,"carbs":28.0,"fat":16.5}]}`
+    : `Du bist ein präziser Ernährungs-Assistent für Deutschland.
+Zerlege die folgende Essensbeschreibung in einzelne Positionen und schätze realistische Portionsgrößen sowie Nährwerte (kcal, Protein, Kohlenhydrate, Fett).
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${fallbackCfg.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.2,
-      response_format: { type: 'json_object' },
-      messages: [{ role: 'user', content: prompt }],
-    }),
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  return data?.choices?.[0]?.message?.content || null;
+Beschreibung: "${description}"
+
+Antworte ausschließlich als gültiges JSON:
+{"items":[{"name":"Gemüseschnitzel","amountLabel":"1 Stk (150 g)","grams":150,"kcal":310,"protein":11.0,"carbs":28.0,"fat":16.5}]}`;
 }
 
 function normalizeItems(rawText) {
-  const parsed = JSON.parse(rawText);
+  const cleaned = String(rawText || '').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+  const parsed = JSON.parse(cleaned);
   const items = Array.isArray(parsed?.items) ? parsed.items : [];
   return items.map((it) => ({
     name: String(it.name || 'Eintrag').trim(),
@@ -78,7 +67,7 @@ function normalizeItems(rawText) {
   }));
 }
 
-export async function compressImageToBase64(file, maxDim = 900) {
+export async function compressImageToBase64(file, maxDim = 800) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
@@ -94,7 +83,7 @@ export async function compressImageToBase64(file, maxDim = 900) {
       canvas.width = width;
       canvas.height = height;
       canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.76);
       resolve(dataUrl.split(',')[1]);
     };
     img.onerror = () => {
@@ -105,72 +94,143 @@ export async function compressImageToBase64(file, maxDim = 900) {
   });
 }
 
-export async function estimateMealWithAI(description, apiKey, options = {}) {
-  const { imageBase64 = null, fallbackCfg = null } = options;
-  const key = String(apiKey || '').trim();
-  if (!key) {
-    throw new Error('Bitte trage zuerst deinen kostenlosen Gemini API-Key unter „Mehr“ ein.');
+async function callGemini(model, parts, apiKey, signal) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const genConfig = {
+    responseMimeType: 'application/json',
+    temperature: 0.2,
+  };
+  // Thinking bei Flash-Modellen abschalten -> 2-5 Sek. statt 6-8 Min.!
+  if (model.includes('flash')) {
+    genConfig.thinkingConfig = { thinkingBudget: 0 };
   }
+  return fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts }], generationConfig: genConfig }),
+    },
+    signal
+  );
+}
 
-  // Kompakter Cache für identische Text-Anfragen (spart API-Quota)
-  const cacheKey = !imageBase64 ? `ai:${description.trim().toLowerCase()}` : null;
+async function callOpenAI(model, prompt, imageBase64, apiKey, signal) {
+  const content = imageBase64
+    ? [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+      ]
+    : prompt;
+  const res = await fetchWithTimeout(
+    'https://api.openai.com/v1/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey.trim()}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content }],
+      }),
+    },
+    signal
+  );
+  if (!res.ok) throw new Error(`OpenAI Fehler (${res.status}) – API-Key oder Guthaben prüfen.`);
+  const data = await res.json();
+  return data?.choices?.[0]?.message?.content || '';
+}
+
+async function callClaude(model, prompt, imageBase64, apiKey, signal) {
+  const content = imageBase64
+    ? [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: imageBase64 } },
+        { type: 'text', text: prompt },
+      ]
+    : [{ type: 'text', text: prompt }];
+  const res = await fetchWithTimeout(
+    'https://api.anthropic.com/v1/messages',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey.trim(),
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 1024,
+        temperature: 0.2,
+        messages: [{ role: 'user', content }],
+      }),
+    },
+    signal
+  );
+  if (!res.ok) throw new Error(`Claude Fehler (${res.status}) – API-Key oder Guthaben prüfen.`);
+  const data = await res.json();
+  return data?.content?.[0]?.text || '';
+}
+
+export async function estimateMealWithAI(description, apiKey, options = {}) {
+  const { imageBase64 = null, aiConfig = null, signal = null } = options;
+  const provider = aiConfig?.provider || 'gemini';
+  const model = aiConfig?.model || 'gemini-flash-latest';
+
+  const cacheKey = !imageBase64 ? `ai:${provider}:${model}:${description.trim().toLowerCase()}` : null;
   if (cacheKey) {
     const cached = await getCache(cacheKey);
     if (Array.isArray(cached) && cached.length > 0) return cached.map((x) => ({ ...x }));
   }
 
-  const prompt = imageBase64
-    ? `Du bist ein präziser Ernährungs-Assistent für Deutschland.
-Analysiere dieses Foto (Teller mit Essen ODER Supermarkt-Kassenbon).
-${description ? `Zusatzhinweis des Nutzers: "${description}"` : ''}
-Zerlege alle erkennbaren Lebensmittel in einzelne Positionen mit realistischen Grammzahlen und Nährwerten (kcal, Protein, Kohlenhydrate, Fett).
+  const prompt = buildPrompt(description, Boolean(imageBase64));
 
-Antworte ausschließlich als gültiges JSON:
-{"items":[{"name":"Gemüseschnitzel","amountLabel":"1 Stk (150 g)","grams":150,"kcal":310,"protein":11.0,"carbs":28.0,"fat":16.5}]}`
-    : `Du bist ein präziser Ernährungs-Assistent für Deutschland.
-Zerlege die folgende Essensbeschreibung in einzelne Positionen und schätze realistische Portionsgrößen sowie Nährwerte (kcal, Protein, Kohlenhydrate, Fett).
+  if (provider === 'openai') {
+    const key = (aiConfig?.openaiKey || '').trim();
+    if (!key) throw new Error('Bitte trage deinen OpenAI API-Key unter „Mehr → KI-Schätzung“ ein.');
+    const raw = await callOpenAI(model, prompt, imageBase64, key, signal);
+    const items = normalizeItems(raw);
+    if (cacheKey && items.length > 0) await setCache(cacheKey, items);
+    return items;
+  }
 
-Beschreibung: "${description}"
+  if (provider === 'claude') {
+    const key = (aiConfig?.claudeKey || '').trim();
+    if (!key) throw new Error('Bitte trage deinen Anthropic (Claude) API-Key unter „Mehr → KI-Schätzung“ ein.');
+    const raw = await callClaude(model, prompt, imageBase64, key, signal);
+    const items = normalizeItems(raw);
+    if (cacheKey && items.length > 0) await setCache(cacheKey, items);
+    return items;
+  }
 
-Antworte ausschließlich als gültiges JSON:
-{"items":[{"name":"Gemüseschnitzel","amountLabel":"1 Stk (150 g)","grams":150,"kcal":310,"protein":11.0,"carbs":28.0,"fat":16.5}]}`;
+  // Standard: Google Gemini
+  const key = String(apiKey || '').trim();
+  if (!key) {
+    throw new Error('Bitte trage zuerst deinen kostenlosen Gemini API-Key unter „Mehr → KI-Schätzung“ ein.');
+  }
 
   const parts = imageBase64
     ? [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: imageBase64 } }]
     : [{ text: prompt }];
 
-  let res = await callGemini(cachedModel, parts, key);
-
-  if (res.status === 404) {
-    const discovered = await findAvailableModel(key);
-    if (discovered && discovered !== cachedModel) {
-      cachedModel = discovered;
-      res = await callGemini(cachedModel, parts, key);
-    }
-  }
+  let res = await callGemini(model, parts, key, signal);
 
   if (res.status === 503 || res.status === 429) {
-    res = await callGemini('gemini-flash-lite-latest', parts, key);
-  }
-
-  if (!res.ok && !imageBase64 && fallbackCfg?.apiKey) {
-    const fbRaw = await callFallbackProvider(prompt, fallbackCfg);
-    if (fbRaw) {
-      const fbItems = normalizeItems(fbRaw);
-      if (cacheKey && fbItems.length > 0) await setCache(cacheKey, fbItems);
-      return fbItems;
-    }
+    res = await callGemini('gemini-flash-lite-latest', parts, key, signal);
   }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     if (res.status === 400 || res.status === 403) {
-      throw new Error('API-Key ungültig oder nicht berechtigt. Bitte unter „Mehr“ prüfen.');
+      throw new Error('Gemini API-Key ungültig oder nicht berechtigt.');
     }
     if (res.status === 429) {
-      throw new Error('Kostenloses Minuten-Limit kurz erreicht – bitte in ein paar Sekunden erneut versuchen.');
+      throw new Error('Kostenloses Minuten-Limit kurz erreicht – bitte kurz warten.');
     }
-    throw new Error(`KI-Anfrage fehlgeschlagen (${res.status}): ${errText.slice(0, 120)}`);
+    throw new Error(`KI-Anfrage fehlgeschlagen (${res.status}): ${errText.slice(0, 110)}`);
   }
 
   const data = await res.json();

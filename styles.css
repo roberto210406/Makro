@@ -269,7 +269,40 @@ html, body {
   gap: 8px;
 }
 
+/* Log-Eintrag mit iOS-Swipe-Hintergrund */
+.log-swipe-wrap {
+  position: relative;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.log-swipe-bg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 18px;
+  font-size: 13px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.log-swipe-bg.left-dup {
+  background: var(--accent);
+  color: var(--accent-text);
+  justify-content: flex-start;
+}
+
+.log-swipe-bg.right-del {
+  background: var(--danger);
+  color: #ffffff;
+  justify-content: flex-end;
+}
+
 .log-item {
+  position: relative;
+  z-index: 1;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -279,6 +312,8 @@ html, body {
   justify-content: space-between;
   gap: 12px;
   cursor: pointer;
+  touch-action: pan-y;
+  will-change: transform;
 }
 
 .log-item:active {
@@ -353,6 +388,53 @@ html, body {
 
 .fab.hidden {
   display: none;
+}
+
+/* FAB Speed-Dial (Long-Press auf +) */
+.fab-dial {
+  position: fixed;
+  right: max(18px, calc(50% - 242px));
+  bottom: calc(162px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 25;
+  animation: sheetUp 0.14s ease;
+}
+
+.fab-dial.hidden {
+  display: none;
+}
+
+.fab-mini {
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  padding: 10px 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Sheet Grabber */
+.sheet-grabber-wrap {
+  padding: 8px 0 2px;
+  display: flex;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+}
+
+.sheet-grabber {
+  width: 38px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--border);
 }
 
 /* Floating Liquid-Glass Tab Bar */
@@ -582,27 +664,6 @@ html, body {
 
 .star-btn.active {
   color: #fbbf24;
-}
-
-/* Custom Color Picker */
-.color-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 10px 14px;
-  margin-bottom: 8px;
-}
-
-.color-input {
-  width: 42px;
-  height: 30px;
-  border: none;
-  background: none;
-  cursor: pointer;
-  padding: 0;
 }
 
 /* KI Inline-Edit */
@@ -922,6 +983,26 @@ html, body {
   height: 100%;
   justify-content: flex-end;
   gap: 6px;
+  cursor: pointer;
+  padding: 4px 2px;
+  border-radius: 10px;
+  transition: background 0.15s ease;
+}
+
+.bar-col.selected {
+  background: var(--accent-dim);
+}
+
+.bar-day-detail {
+  margin-top: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .bar-rect {
@@ -956,19 +1037,37 @@ html, body {
   top: calc(16px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%) translateY(-90px);
-  background: rgba(24, 24, 30, 0.78);
+  background: rgba(24, 24, 30, 0.84);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   border: 1px solid var(--accent);
   color: var(--text);
-  padding: 10px 18px;
+  padding: 10px 16px;
   border-radius: 999px;
   font-size: 14px;
   font-weight: 600;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
   z-index: 100;
   transition: transform 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   pointer-events: none;
+}
+
+.toast.interactive {
+  pointer-events: auto;
+}
+
+.toast-undo-btn {
+  background: var(--accent);
+  color: var(--accent-text);
+  border: none;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .toast.show {

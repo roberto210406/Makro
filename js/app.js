@@ -19,20 +19,18 @@ import {
   saveGeminiKey,
   getTheme,
   saveTheme,
-  getCustomColors,
-  saveCustomColors,
   getProfile,
   saveProfile,
   getActivityByDate,
   saveActivity,
   getActivitySyncConfig,
   saveActivitySyncConfig,
-  getFallbackAiConfig,
-  saveFallbackAiConfig,
+  getAiConfig,
+  saveAiConfig,
   exportAllData,
   importAllData,
 } from './db.js';
-import { estimateMealWithAI, compressImageToBase64 } from './ai.js';
+import { estimateMealWithAI, compressImageToBase64, AI_MODELS } from './ai.js';
 import {
   ALL_UNITS,
   calcNutrition,
@@ -40,6 +38,7 @@ import {
   getDefaultAmount,
   getQuickAmounts,
   getUnitHint,
+  getUnitButtonLabel,
 } from './units.js';
 import { fetchByBarcode, searchOpenFoodFacts } from './off.js';
 import { startBarcodeScanner } from './scanner.js';
@@ -85,12 +84,96 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
-function showToast(msg) {
+function showToast(msg, undoCallback = null) {
   const el = document.getElementById('toast');
-  el.textContent = msg;
+  if (undoCallback) {
+    el.classList.add('interactive');
+    el.innerHTML = `<span>${esc(msg)}</span><button class="toast-undo-btn" id="toast-undo-btn">Rückgängig</button>`;
+    document.getElementById('toast-undo-btn').onclick = () => {
+      clearTimeout(showToast._t);
+      el.classList.remove('show', 'interactive');
+      undoCallback();
+    };
+  } else {
+    el.classList.remove('interactive');
+    el.textContent = msg;
+  }
   el.classList.add('show');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  showToast._t = setTimeout(() => {
+    el.classList.remove('show', 'interactive');
+  }, undoCallback ? 4500 : 2200);
+}
+
+// #1: Automatischer iOS-Grabber & Swipe-to-Dismiss für alle Bottom-Sheets
+function attachSheetGestures() {
+  const sheet = modalRoot.querySelector('.sheet');
+  const header = sheet?.querySelector('.sheet-header');
+  if (!sheet || !header || sheet.dataset.gestureBound) return;
+  sheet.dataset.gestureBound = '1';
+
+  const grabber = document.createElement('div');
+  grabber.className = 'sheet-grabber-wrap';
+  grabber.innerHTML = '<div class="sheet-grabber"></div>';
+  sheet.insertBefore(grabber, sheet.firstChild);
+
+  let startY = 0;
+  let dy = 0;
+  let dragging = false;
+
+  const onStart = (e) => {
+    startY = e.touches[0].clientY;
+    dy = 0;
+    dragging = true;
+    sheet.style.transition = 'none';
+  };
+  const onMove = (e) => {
+    if (!dragging) return;
+    dy = Math.max(0, e.touches[0].clientY - startY);
+    if (dy > 0) sheet.style.transform = `translateY(${dy}px)`;
+  };
+  const onEnd = () => {
+    if (!dragging) return;
+    dragging = false;
+    sheet.style.transition = 'transform 0.2s ease';
+    if (dy > 95) {
+      sheet.style.transform = 'translateY(100%)';
+      setTimeout(closeModal, 180);
+    } else {
+      sheet.style.transform = '';
+    }
+  };
+
+  [grabber, header].forEach((el) => {
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchmove', onMove, { passive: true });
+    el.addEventListener('touchend', onEnd);
+  });
+}
+
+// Beobachte modalRoot, damit jedes geöffnete Sheet automatisch Grabber + Swipe-to-Dismiss bekommt
+new MutationObserver(() => attachSheetGestures()).observe(document.getElementById('modal-root'), {
+  childList: true,
+});
+
+// Hilfsfunktion für horizontales Wischen auf Karten (#2)
+function bindHorizontalSwipe(el, onSwipeLeft, onSwipeRight) {
+  if (!el) return;
+  let sx = 0;
+  let sy = 0;
+  el.addEventListener('touchstart', (e) => {
+    sx = e.touches[0].clientX;
+    sy = e.touches[0].clientY;
+  }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    if (sx < 24 || sx > window.innerWidth - 24) return; // iOS Edge-Swipe schützen
+    const dx = e.changedTouches[0].clientX - sx;
+    const dy = e.changedTouches[0].clientY - sy;
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx < 0) onSwipeLeft();
+      else onSwipeRight();
+    }
+  });
 }
 
 const THEMES = [
@@ -175,20 +258,22 @@ const state = {
   weights: [],
   geminiKey: '',
   theme: 'oled-emerald',
-  customColors: { bg: '#0d0f12', surface: '#16191f', accent: '#22d3ee', text: '#f5f5f7', intensity: 100 },
   profile: null,
   activityKcal: 0,
   activitySync: { mode: 'manual', scriptUrl: '', userCode: 'ich' },
-  fallbackAi: { provider: 'none', apiKey: '' },
+  aiConfig: { provider: 'gemini', model: 'gemini-flash-latest', openaiKey: '', claudeKey: '' },
+  historyWeekOffset: 0,
+  selectedHistoryDate: toDateStr(),
   activeStopScanner: null,
 };
 
 const mainEl = document.getElementById('main-content');
 const modalRoot = document.getElementById('modal-root');
 const fabBtn = document.getElementById('fab-add');
+const fabDial = document.getElementById('fab-dial');
 
 async function refreshData() {
-  const [goals, foods, recipes, logs, weights, geminiKey, theme, customColors, profile, activityKcal, activitySync, fallbackAi] = await Promise.all([
+  const [goals, foods, recipes, logs, weights, geminiKey, theme, profile, activityKcal, activitySync, aiConfig] = await Promise.all([
     getGoals(),
     getAllFoods(),
     getAllRecipes(),
@@ -196,11 +281,10 @@ async function refreshData() {
     getAllWeights(),
     getGeminiKey(),
     getTheme(),
-    getCustomColors(),
     getProfile(),
     getActivityByDate(state.date),
     getActivitySyncConfig(),
-    getFallbackAiConfig(),
+    getAiConfig(),
   ]);
   state.goals = goals || state.goals;
   state.foods = foods.sort(
@@ -211,12 +295,11 @@ async function refreshData() {
   state.weights = weights;
   state.geminiKey = geminiKey || '';
   state.theme = theme || 'oled-emerald';
-  state.customColors = { bg: '#0d0f12', surface: '#16191f', accent: '#22d3ee', text: '#f5f5f7', intensity: 100, ...(customColors || {}) };
   state.profile = profile;
   state.activityKcal = activityKcal || 0;
   state.activitySync = activitySync || { mode: 'manual', scriptUrl: '', userCode: 'ich' };
-  state.fallbackAi = fallbackAi || { provider: 'none', apiKey: '' };
-  applyTheme(state.theme, state.customColors);
+  state.aiConfig = aiConfig || { provider: 'gemini', model: 'gemini-flash-latest', openaiKey: '', claudeKey: '' };
+  applyTheme(state.theme);
 }
 
 async function syncActivityFromCloud(dateStr = state.date, silent = false) {
@@ -292,14 +375,17 @@ function renderToday() {
           ${state.logs
             .map(
               (l) => `
-            <div class="log-item" data-log-id="${esc(l.id)}">
-              <div class="log-info">
-                <div class="log-name">${esc(l.name)}</div>
-                <div class="log-meta">${formatTime(l.timestamp)} · ${esc(l.amountLabel || '')} · P ${Math.round(l.protein)}g · KH ${Math.round(l.carbs)}g · F ${Math.round(l.fat)}g</div>
-              </div>
-              <div class="log-kcal">
-                <strong>${Math.round(l.kcal)}</strong>
-                <span>kcal</span>
+            <div class="log-swipe-wrap">
+              <div class="log-swipe-bg" data-swipe-bg="${esc(l.id)}"></div>
+              <div class="log-item" data-log-id="${esc(l.id)}">
+                <div class="log-info">
+                  <div class="log-name">${esc(l.name)}</div>
+                  <div class="log-meta">${formatTime(l.timestamp)} · ${esc(l.amountLabel || '')} · P ${Math.round(l.protein)}g · KH ${Math.round(l.carbs)}g · F ${Math.round(l.fat)}g</div>
+                </div>
+                <div class="log-kcal">
+                  <strong>${Math.round(l.kcal)}</strong>
+                  <span>kcal</span>
+                </div>
               </div>
             </div>`
             )
@@ -379,10 +465,77 @@ function renderToday() {
   const actChip = document.getElementById('edit-activity-chip');
   if (actChip) actChip.onclick = openActivityModal;
 
+  // #2: Tageswechsel per Wisch auf der Kalorien-Karte
+  bindHorizontalSwipe(
+    mainEl.querySelector('.card'),
+    () => { state.date = shiftDate(state.date, 1); render(); },
+    () => { state.date = shiftDate(state.date, -1); render(); }
+  );
+
+  // #4 & #6: iOS-Swipe auf Log-Einträgen (links = rot + 🗑️ Löschen ab 95px + Undo, rechts = + Nochmal)
   mainEl.querySelectorAll('.log-item').forEach((el) => {
+    const log = state.logs.find((x) => x.id === el.dataset.logId);
+    if (!log) return;
+    const bg = el.previousElementSibling;
+    let sx = 0, sy = 0, dx = 0, swiping = false, moved = false;
+
+    el.addEventListener('touchstart', (e) => {
+      sx = e.touches[0].clientX;
+      sy = e.touches[0].clientY;
+      dx = 0;
+      swiping = false;
+      moved = false;
+      el.style.transition = 'none';
+    }, { passive: true });
+
+    el.addEventListener('touchmove', (e) => {
+      const curX = e.touches[0].clientX - sx;
+      const curY = e.touches[0].clientY - sy;
+      if (!swiping && Math.abs(curX) > 12 && Math.abs(curX) > Math.abs(curY) * 1.3) {
+        swiping = true;
+        moved = true;
+      }
+      if (!swiping) return;
+      dx = Math.max(-140, Math.min(140, curX));
+      el.style.transform = `translateX(${dx}px)`;
+      if (bg) {
+        if (dx < -10) {
+          bg.className = 'log-swipe-bg right-del';
+          bg.textContent = dx <= -95 ? '🗑️ Loslassen zum Löschen' : '🗑️ Löschen';
+        } else if (dx > 10) {
+          bg.className = 'log-swipe-bg left-dup';
+          bg.textContent = dx >= 95 ? '＋ Loslassen: Nochmal' : '＋ Nochmal';
+        }
+      }
+    }, { passive: true });
+
+    el.addEventListener('touchend', async () => {
+      el.style.transition = 'transform 0.2s ease';
+      if (dx <= -95) {
+        el.style.transform = 'translateX(-100%)';
+        const deletedCopy = { ...log };
+        await deleteLog(log.id);
+        await render();
+        showToast(`${deletedCopy.name} gelöscht`, async () => {
+          await saveLog(deletedCopy);
+          await render();
+          showToast('Wiederhergestellt');
+        });
+      } else if (dx >= 95) {
+        el.style.transform = '';
+        const { id, timestamp, ...copy } = log;
+        await saveLog({ ...copy, date: toDateStr(), timestamp: Date.now() });
+        await render();
+        showToast(`${log.name} nochmal eingetragen`);
+      } else {
+        el.style.transform = '';
+      }
+      swiping = false;
+    });
+
     el.onclick = () => {
-      const log = state.logs.find((x) => x.id === el.dataset.logId);
-      if (log) openLogActionModal(log);
+      if (moved) return;
+      openLogActionModal(log);
     };
   });
 }
@@ -504,6 +657,7 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
   let aiLoading = false;
   let aiError = '';
   let aiReqCounter = 0;
+  let aiAbortController = null;
   let aiJobLabel = '';
   let aiLastSig = '';
   let aiLastTime = '';
@@ -768,9 +922,12 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
 
         ${
           aiLoading
-            ? `<div class="ai-status-bar loading">
-                 <span class="ai-spinner"></span>
-                 <div><strong>KI analysiert gerade:</strong><br/><span class="log-meta">${esc(aiJobLabel)}</span></div>
+            ? `<div class="ai-status-bar loading" style="justify-content:space-between;">
+                 <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                   <span class="ai-spinner"></span>
+                   <div><strong>KI analysiert gerade:</strong><br/><span class="log-meta">${esc(aiJobLabel)}</span></div>
+                 </div>
+                 <button class="btn btn-danger btn-sm" id="ai-cancel-btn" type="button">✕ Abbrechen</button>
                </div>`
             : ''
         }
@@ -785,6 +942,13 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
           !aiLoading && !isStale && aiItems.length > 0 && aiLastTime
             ? `<div class="ai-status-bar" id="ai-fresh-bar">
                  <span>✓ Aktuelles Ergebnis (${aiLastTime})</span>
+               </div>`
+            : ''
+        }
+        ${
+          !aiLoading && !isStale && aiItems.length > 0 && (aiTotal.kcal > 2400 || aiItems.some((x) => x.kcal > 1800 || x.kcal === 0))
+            ? `<div class="ai-status-bar stale">
+                 <span>⚠️ Plausibilitäts-Check: Ein Wert wirkt ungewöhnlich hoch/niedrig – bitte kurz prüfen oder unten anpassen.</span>
                </div>`
             : ''
         }
@@ -863,11 +1027,24 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
         };
       }
 
+      const cancelBtn = document.getElementById('ai-cancel-btn');
+      if (cancelBtn) {
+        cancelBtn.onclick = () => {
+          if (aiAbortController) aiAbortController.abort();
+          aiReqCounter++;
+          aiLoading = false;
+          aiError = 'Berechnung abgebrochen.';
+          renderSheet();
+        };
+      }
+
       document.getElementById('ai-run-btn').onclick = async () => {
         if (!aiPrompt.trim() && !aiImageBase64) {
           showToast('Bitte beschreibe dein Essen oder wähle ein Foto');
           return;
         }
+        if (aiAbortController) aiAbortController.abort();
+        aiAbortController = new AbortController();
         const myReqId = ++aiReqCounter;
         const snapSig = getInputSig();
         const shortText = aiPrompt.trim().slice(0, 40) + (aiPrompt.trim().length > 40 ? '…' : '');
@@ -882,16 +1059,21 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
         try {
           const result = await estimateMealWithAI(aiPrompt, state.geminiKey, {
             imageBase64: aiImageBase64,
-            fallbackCfg: state.fallbackAi,
+            aiConfig: state.aiConfig,
+            signal: aiAbortController.signal,
           });
-          if (myReqId !== aiReqCounter) return; // Überholte Anfrage ignorieren
+          if (myReqId !== aiReqCounter) return;
           aiItems = result;
           aiLastSig = snapSig;
           aiLastTime = formatTime(Date.now());
           if (aiItems.length === 0) aiError = 'Keine Lebensmittel erkannt. Formuliere es etwas genauer.';
         } catch (err) {
           if (myReqId !== aiReqCounter) return;
-          aiError = err.message || 'Fehler bei der KI-Schätzung.';
+          if (err?.name === 'AbortError' || err?.message === 'Abgebrochen') {
+            aiError = 'Berechnung abgebrochen.';
+          } else {
+            aiError = err.message || 'Fehler bei der KI-Schätzung.';
+          }
         }
         if (myReqId !== aiReqCounter) return;
         aiLoading = false;
@@ -1106,7 +1288,7 @@ function openAmountPicker(food, onConfirm, confirmLabel = 'Eintragen') {
             <div class="card-title">Einheit wählen · ${esc(getUnitHint(food, unit))}</div>
             <div class="pill-row">
               ${ALL_UNITS.map(
-                (u) => `<button class="pill ${u === unit ? 'active' : ''}" data-unit="${u}">${u}</button>`
+                (u) => `<button class="pill ${u === unit ? 'active' : ''}" data-unit="${u}">${esc(getUnitButtonLabel(food, u))}</button>`
               ).join('')}
             </div>
 
@@ -1520,13 +1702,23 @@ function openRecipeBuilder(existingRecipe = null, offerDirectLog = false) {
   renderBuilder();
 }
 
-// ==================== TAB 2: VERLAUF ====================
+// ==================== TAB 2: VERLAUF (KALENDERWOCHEN MO–SO) ====================
+function getMondayOfWeek(offsetWeeks = 0) {
+  const now = new Date();
+  const day = now.getDay(); // 0=So, 1=Mo..6=Sa
+  const diffToMon = (day === 0 ? -6 : 1 - day) + offsetWeeks * 7;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMon);
+}
+
 async function renderHistory() {
   const allLogs = await getAllLogs();
   const today = toDateStr();
+  const monday = getMondayOfWeek(state.historyWeekOffset);
+  const weekDayNames = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
   const days = [];
-  for (let i = 6; i >= 0; i--) {
-    const d = shiftDate(today, -i);
+  for (let i = 0; i < 7; i++) {
+    const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    const d = toDateStr(dt);
     const dayLogs = allLogs.filter((l) => l.date === d);
     const sum = dayLogs.reduce(
       (a, l) => {
@@ -1538,8 +1730,21 @@ async function renderHistory() {
       },
       { kcal: 0, protein: 0, carbs: 0, fat: 0 }
     );
-    days.push({ date: d, label: d.slice(8, 10) + '.' + d.slice(5, 7), ...sum });
+    days.push({
+      date: d,
+      dayName: weekDayNames[i],
+      shortDate: `${d.slice(8, 10)}.${d.slice(5, 7)}`,
+      count: dayLogs.length,
+      ...sum,
+    });
   }
+
+  const weekLabel =
+    state.historyWeekOffset === 0
+      ? 'Diese Woche'
+      : state.historyWeekOffset === -1
+      ? 'Letzte Woche'
+      : `${days[0].shortDate}. – ${days[6].shortDate}.`;
 
   const activeDays = days.filter((d) => d.kcal > 0);
   const div = Math.max(1, activeDays.length);
@@ -1551,14 +1756,20 @@ async function renderHistory() {
   };
 
   const maxKcal = Math.max(state.goals.kcal, ...days.map((d) => d.kcal), 1);
+  const selDay = days.find((d) => d.date === state.selectedHistoryDate) || days.find((d) => d.date === today) || days[0];
 
   mainEl.innerHTML = `
     <div class="top-bar">
       <h1 class="page-title">Verlauf</h1>
+      <div class="date-nav">
+        <button class="icon-btn" id="prev-week" aria-label="Vorherige Woche">‹</button>
+        <button class="date-pill" id="this-week-btn">${weekLabel}</button>
+        <button class="icon-btn" id="next-week" aria-label="Nächste Woche">›</button>
+      </div>
     </div>
 
     <section class="card">
-      <div class="card-title">7-Tage-Durchschnitt (${activeDays.length} aktive Tage)</div>
+      <div class="card-title">Wochen-Ø (${days[0].shortDate}. – ${days[6].shortDate}. · ${activeDays.length} aktive Tage)</div>
       <div class="live-preview" style="margin-top:0;">
         <div><strong>${avg.kcal}</strong><span>Ø kcal</span></div>
         <div><strong>${avg.protein}g</strong><span>Ø Protein</span></div>
@@ -1569,15 +1780,24 @@ async function renderHistory() {
       <div class="bar-chart">
         ${days
           .map((d) => {
-            const h = Math.round((d.kcal / maxKcal) * 90);
+            const h = Math.round((d.kcal / maxKcal) * 86);
             const over = d.kcal > state.goals.kcal;
+            const isSel = d.date === selDay.date;
             return `
-              <div class="bar-col">
-                <div class="bar-rect ${over ? 'over' : ''}" style="height:${Math.max(3, h)}px" title="${Math.round(d.kcal)} kcal"></div>
-                <div class="bar-label">${d.label}</div>
+              <div class="bar-col ${isSel ? 'selected' : ''}" data-bar-date="${d.date}">
+                <div class="bar-rect ${over ? 'over' : ''}" style="height:${Math.max(3, h)}px"></div>
+                <div class="bar-label">${d.dayName}</div>
               </div>`;
           })
           .join('')}
+      </div>
+
+      <div class="bar-day-detail">
+        <div class="log-info">
+          <div class="log-name">${selDay.dayName}, ${selDay.shortDate}. · <strong>${Math.round(selDay.kcal)} kcal</strong></div>
+          <div class="log-meta">P ${Math.round(selDay.protein)}g · KH ${Math.round(selDay.carbs)}g · F ${Math.round(selDay.fat)}g · ${selDay.count} Einträge</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="open-sel-day-btn">Tag öffnen ›</button>
       </div>
     </section>
 
@@ -1620,6 +1840,63 @@ async function renderHistory() {
       }
     </section>
   `;
+
+  document.getElementById('prev-week').onclick = () => {
+    state.historyWeekOffset -= 1;
+    renderHistory();
+  };
+  document.getElementById('next-week').onclick = () => {
+    if (state.historyWeekOffset < 0) {
+      state.historyWeekOffset += 1;
+      renderHistory();
+    }
+  };
+  document.getElementById('this-week-btn').onclick = () => {
+    state.historyWeekOffset = 0;
+    state.selectedHistoryDate = today;
+    renderHistory();
+  };
+
+  // #2: Wochenwechsel per Wisch auf der Wochen-Karte
+  bindHorizontalSwipe(
+    mainEl.querySelector('.card'),
+    () => { if (state.historyWeekOffset < 0) { state.historyWeekOffset += 1; renderHistory(); } },
+    () => { state.historyWeekOffset -= 1; renderHistory(); }
+  );
+
+  // #8: 1x Tap = Tagesbox, Doppelklick ODER Long-Press (~0.4s) = Tag öffnen
+  mainEl.querySelectorAll('[data-bar-date]').forEach((el) => {
+    let lpTimer = null;
+    let lpTriggered = false;
+    el.addEventListener('touchstart', () => {
+      lpTriggered = false;
+      lpTimer = setTimeout(() => {
+        lpTriggered = true;
+        state.date = el.dataset.barDate;
+        state.tab = 'today';
+        render();
+      }, 420);
+    }, { passive: true });
+    el.addEventListener('touchend', () => clearTimeout(lpTimer));
+    el.addEventListener('touchmove', () => clearTimeout(lpTimer), { passive: true });
+
+    el.onclick = () => {
+      if (lpTriggered) return;
+      state.selectedHistoryDate = el.dataset.barDate;
+      renderHistory();
+    };
+    el.ondblclick = () => {
+      state.date = el.dataset.barDate;
+      state.tab = 'today';
+      render();
+    };
+  });
+
+  document.getElementById('open-sel-day-btn').onclick = () => {
+    state.date = selDay.date;
+    state.tab = 'today';
+    render();
+  };
 
   document.getElementById('weight-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -2056,55 +2333,91 @@ function openDesignSheet() {
 }
 
 function openAiKeySheet() {
-  const fb = state.fallbackAi || { provider: 'none', apiKey: '' };
-  modalRoot.innerHTML = `
-    <div class="modal-backdrop" id="backdrop">
-      <div class="sheet">
-        <div class="sheet-header">
-          <h2 class="sheet-title">KI-Schätzung (Gemini & Fallback)</h2>
-          <button class="icon-btn" id="close-modal">✕</button>
-        </div>
-        <div class="sheet-body">
-          <form id="ai-key-form">
+  const cfg = { provider: 'gemini', model: 'gemini-flash-latest', openaiKey: '', claudeKey: '', ...(state.aiConfig || {}) };
+  let gemKey = state.geminiKey || '';
+
+  function renderAiSheet() {
+    const models = AI_MODELS[cfg.provider] || AI_MODELS.gemini;
+    if (!models.some((m) => m.id === cfg.model)) cfg.model = models[0].id;
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="backdrop">
+        <div class="sheet">
+          <div class="sheet-header">
+            <h2 class="sheet-title">KI-Schätzung (Anbieter & Modell)</h2>
+            <button class="icon-btn" id="close-modal">✕</button>
+          </div>
+          <div class="sheet-body">
             <div class="field">
-              <label>Google Gemini API-Key (Text + Foto/Kassenbon)</label>
-              <input class="input" name="geminiKey" type="password" value="${esc(state.geminiKey)}" placeholder="AIza..." />
-            </div>
-            <div class="divider"></div>
-            <div class="card-title">Optionaler 0-€-Fallback (bei Gemini 503)</div>
-            <div class="field">
-              <label>Fallback-Anbieter</label>
-              <select class="select" name="fbProvider">
-                <option value="none" ${fb.provider === 'none' ? 'selected' : ''}>Keiner (nur Gemini + Lite)</option>
-                <option value="groq" ${fb.provider === 'groq' ? 'selected' : ''}>Groq (Free Tier)</option>
-                <option value="openrouter" ${fb.provider === 'openrouter' ? 'selected' : ''}>OpenRouter (:free)</option>
+              <label>KI-Anbieter</label>
+              <select class="select" id="ai-provider-sel">
+                <option value="gemini" ${cfg.provider === 'gemini' ? 'selected' : ''}>Google Gemini (Free & Paid)</option>
+                <option value="openai" ${cfg.provider === 'openai' ? 'selected' : ''}>OpenAI / ChatGPT (API Key)</option>
+                <option value="claude" ${cfg.provider === 'claude' ? 'selected' : ''}>Anthropic / Claude (API Key)</option>
               </select>
             </div>
+
             <div class="field">
-              <label>Fallback API-Key (optional)</label>
-              <input class="input" name="fbKey" type="password" value="${esc(fb.apiKey)}" placeholder="gsk_... oder sk-or-..." />
+              <label>Modell (Free vs. Paid / Genauigkeit)</label>
+              <select class="select" id="ai-model-sel">
+                ${models.map((m) => `<option value="${m.id}" ${cfg.model === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+              </select>
             </div>
-            <button class="btn btn-primary" type="submit">KI-Einstellungen speichern</button>
-          </form>
-          <div class="log-meta" style="margin-top:10px;">Gemini Key kostenlos unter aistudio.google.com/apikey</div>
+
+            ${
+              cfg.provider === 'gemini'
+                ? `<div class="field">
+                     <label>Google Gemini API-Key (kostenlos unter aistudio.google.com/apikey)</label>
+                     <input class="input" id="ai-key-input" type="password" value="${esc(gemKey)}" placeholder="AIza..." />
+                   </div>`
+                : cfg.provider === 'openai'
+                ? `<div class="field">
+                     <label>OpenAI API-Key (platform.openai.com)</label>
+                     <input class="input" id="ai-key-input" type="password" value="${esc(cfg.openaiKey)}" placeholder="sk-..." />
+                   </div>`
+                : `<div class="field">
+                     <label>Anthropic Claude API-Key (console.anthropic.com)</label>
+                     <input class="input" id="ai-key-input" type="password" value="${esc(cfg.claudeKey)}" placeholder="sk-ant-..." />
+                   </div>`
+            }
+
+            <button class="btn btn-primary" id="save-ai-cfg-btn">KI-Einstellungen speichern</button>
+          </div>
         </div>
       </div>
-    </div>
-  `;
-  document.getElementById('close-modal').onclick = closeModal;
-  document.getElementById('backdrop').onclick = (e) => { if (e.target.id === 'backdrop') closeModal(); };
-  document.getElementById('ai-key-form').onsubmit = async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    await saveGeminiKey(fd.get('geminiKey'));
-    await saveFallbackAiConfig({
-      provider: fd.get('fbProvider') || 'none',
-      apiKey: String(fd.get('fbKey') || '').trim(),
-    });
-    closeModal();
-    showToast('KI-Einstellungen gespeichert');
-    render();
-  };
+    `;
+
+    document.getElementById('close-modal').onclick = closeModal;
+    document.getElementById('backdrop').onclick = (e) => { if (e.target.id === 'backdrop') closeModal(); };
+
+    const syncInputs = () => {
+      const val = document.getElementById('ai-key-input').value.trim();
+      if (cfg.provider === 'gemini') gemKey = val;
+      else if (cfg.provider === 'openai') cfg.openaiKey = val;
+      else cfg.claudeKey = val;
+    };
+
+    document.getElementById('ai-provider-sel').onchange = (e) => {
+      syncInputs();
+      cfg.provider = e.target.value;
+      cfg.model = (AI_MODELS[cfg.provider] || AI_MODELS.gemini)[0].id;
+      renderAiSheet();
+    };
+    document.getElementById('ai-model-sel').onchange = (e) => {
+      cfg.model = e.target.value;
+    };
+
+    document.getElementById('save-ai-cfg-btn').onclick = async () => {
+      syncInputs();
+      await saveGeminiKey(gemKey);
+      await saveAiConfig(cfg);
+      closeModal();
+      showToast('KI-Einstellungen gespeichert');
+      render();
+    };
+  }
+
+  renderAiSheet();
 }
 
 function openBackupSheet() {
@@ -2326,15 +2639,96 @@ function openHealthSyncSheet() {
   renderSyncSheet();
 }
 
-// --- Navigation & Init ---
+// --- Navigation, Gesten (#3, #5, #9, #10) & Init ---
+const TAB_ORDER = ['today', 'history', 'more'];
+
 document.querySelectorAll('.tab-btn').forEach((btn) => {
   btn.onclick = () => {
-    state.tab = btn.dataset.tab;
+    const target = btn.dataset.tab;
+    fabDial.classList.add('hidden');
+    // #3: Erneuter Tap auf aktiven Tab -> zurück zu Heute / Diese Woche
+    if (state.tab === target) {
+      if (target === 'today' && state.date !== toDateStr()) {
+        state.date = toDateStr();
+        render();
+      } else if (target === 'history' && state.historyWeekOffset !== 0) {
+        state.historyWeekOffset = 0;
+        state.selectedHistoryDate = toDateStr();
+        render();
+      }
+      return;
+    }
+    state.tab = target;
     render();
   };
 });
 
-fabBtn.onclick = () => openQuickAddSheet('search');
+// #10: Wischen über die schwebende Liquid-Glass-Tab-Bar wechselt Tabs
+bindHorizontalSwipe(
+  document.querySelector('.tab-bar'),
+  () => {
+    const idx = TAB_ORDER.indexOf(state.tab);
+    if (idx < TAB_ORDER.length - 1) { state.tab = TAB_ORDER[idx + 1]; render(); }
+  },
+  () => {
+    const idx = TAB_ORDER.indexOf(state.tab);
+    if (idx > 0) { state.tab = TAB_ORDER[idx - 1]; render(); }
+  }
+);
+
+// #5: Long-Press (~0.4s) auf +-FAB öffnet Speed-Dial (Barcode & KI)
+let fabLpTimer = null;
+let fabLpTriggered = false;
+fabBtn.addEventListener('touchstart', () => {
+  fabLpTriggered = false;
+  fabLpTimer = setTimeout(() => {
+    fabLpTriggered = true;
+    fabDial.classList.toggle('hidden');
+  }, 400);
+}, { passive: true });
+fabBtn.addEventListener('touchend', () => clearTimeout(fabLpTimer));
+fabBtn.addEventListener('touchmove', () => clearTimeout(fabLpTimer), { passive: true });
+
+fabBtn.onclick = () => {
+  if (fabLpTriggered) return;
+  fabDial.classList.add('hidden');
+  openQuickAddSheet('search');
+};
+
+document.getElementById('dial-ai').onclick = () => {
+  fabDial.classList.add('hidden');
+  openQuickAddSheet('ai');
+};
+document.getElementById('dial-scan').onclick = () => {
+  fabDial.classList.add('hidden');
+  openQuickAddSheet('scan');
+};
+document.addEventListener('click', (e) => {
+  if (!fabDial.classList.contains('hidden') && !fabDial.contains(e.target) && !fabBtn.contains(e.target)) {
+    fabDial.classList.add('hidden');
+  }
+});
+
+// #9: Pull-to-Refresh ganz oben auf Heute (lädt bei aktivem Cloud-Sync Google Sheets nach)
+let ptrStartY = 0;
+let ptrActive = false;
+mainEl.addEventListener('touchstart', (e) => {
+  if (state.tab === 'today' && window.scrollY <= 0 && state.activitySync?.mode === 'cloud' && state.activitySync?.scriptUrl) {
+    ptrStartY = e.touches[0].clientY;
+    ptrActive = true;
+  } else {
+    ptrActive = false;
+  }
+}, { passive: true });
+mainEl.addEventListener('touchend', (e) => {
+  if (!ptrActive) return;
+  ptrActive = false;
+  const dy = e.changedTouches[0].clientY - ptrStartY;
+  if (dy > 85 && window.scrollY <= 0) {
+    showToast('Cloud-Sync läuft...');
+    syncActivityFromCloud(state.date, false);
+  }
+});
 
 initDatabase().then(async () => {
   const params = new URLSearchParams(window.location.search);

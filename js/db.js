@@ -263,6 +263,19 @@ export async function saveFallbackAiConfig(cfg) {
   await promisify(store.put({ key: 'fallbackAi', value: cfg }));
 }
 
+export async function getAiConfig() {
+  const store = await tx('settings');
+  const res = await promisify(store.get('aiConfig'));
+  return res
+    ? res.value
+    : { provider: 'gemini', model: 'gemini-flash-latest', openaiKey: '', claudeKey: '' };
+}
+
+export async function saveAiConfig(cfg) {
+  const store = await tx('settings', 'readwrite');
+  await promisify(store.put({ key: 'aiConfig', value: cfg }));
+}
+
 // --- Kompakter Cache (max. 200 Einträge für OFF & KI) ---
 export async function getCache(key) {
   try {
