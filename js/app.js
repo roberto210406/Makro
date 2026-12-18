@@ -1069,7 +1069,7 @@ function openQuickAddSheet(initialMode = 'search', initialAiPrompt = '', autoRun
           if (aiItems.length === 0) aiError = 'Keine Lebensmittel erkannt. Formuliere es etwas genauer.';
         } catch (err) {
           if (myReqId !== aiReqCounter) return;
-          if (err?.name === 'AbortError' || err?.message === 'Abgebrochen') {
+          if (aiAbortController?.signal?.aborted) {
             aiError = 'Berechnung abgebrochen.';
           } else {
             aiError = err.message || 'Fehler bei der KI-Schätzung.';

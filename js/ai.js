@@ -17,21 +17,30 @@ export const AI_MODELS = {
   ],
 };
 
-function fetchWithTimeout(url, options, externalSignal, timeoutMs = 30000) {
+function fetchWithTimeout(url, options, externalSignal, timeoutMs = 45000) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('Zeitüberschreitung (30 Sek.) – bitte erneut versuchen.')), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   if (externalSignal) {
     if (externalSignal.aborted) {
       clearTimeout(timer);
-      controller.abort(new Error('Abgebrochen'));
+      controller.abort();
     } else {
       externalSignal.addEventListener('abort', () => {
         clearTimeout(timer);
-        controller.abort(new Error('Abgebrochen'));
+        controller.abort();
       }, { once: true });
     }
   }
-  return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
+  return fetch(url, { ...options, signal: controller.signal })
+    .catch((err) => {
+      if (timedOut) throw new Error('Zeitüberschreitung (45 Sek.) – bitte erneut versuchen.');
+      throw err;
+    })
+    .finally(() => clearTimeout(timer));
 }
 
 function buildPrompt(description, hasImage) {
@@ -94,14 +103,13 @@ export async function compressImageToBase64(file, maxDim = 800) {
   });
 }
 
-async function callGemini(model, parts, apiKey, signal) {
+async function callGemini(model, parts, apiKey, signal, useThinkingZero = true) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const genConfig = {
     responseMimeType: 'application/json',
     temperature: 0.2,
   };
-  // Thinking bei Flash-Modellen abschalten -> 2-5 Sek. statt 6-8 Min.!
-  if (model.includes('flash')) {
+  if (useThinkingZero && model.includes('flash')) {
     genConfig.thinkingConfig = { thinkingBudget: 0 };
   }
   return fetchWithTimeout(
@@ -216,21 +224,27 @@ export async function estimateMealWithAI(description, apiKey, options = {}) {
     ? [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: imageBase64 } }]
     : [{ text: prompt }];
 
-  let res = await callGemini(model, parts, key, signal);
+  let usedModel = model;
+  let res = await callGemini(usedModel, parts, key, signal, true);
+
+  if (res.status === 400) {
+    res = await callGemini(usedModel, parts, key, signal, false);
+  }
 
   if (res.status === 503 || res.status === 429) {
-    res = await callGemini('gemini-flash-lite-latest', parts, key, signal);
+    usedModel = 'gemini-flash-lite-latest';
+    res = await callGemini(usedModel, parts, key, signal, false);
   }
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    if (res.status === 400 || res.status === 403) {
-      throw new Error('Gemini API-Key ungültig oder nicht berechtigt.');
+    let detail = '';
+    try {
+      const j = await res.json();
+      detail = j?.error?.message || JSON.stringify(j);
+    } catch (_) {
+      detail = await res.text().catch(() => '');
     }
-    if (res.status === 429) {
-      throw new Error('Kostenloses Minuten-Limit kurz erreicht – bitte kurz warten.');
-    }
-    throw new Error(`KI-Anfrage fehlgeschlagen (${res.status}): ${errText.slice(0, 110)}`);
+    throw new Error(`[${usedModel} | HTTP ${res.status}] ${String(detail).slice(0, 180)}`);
   }
 
   const data = await res.json();
